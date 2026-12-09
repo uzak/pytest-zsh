@@ -2,66 +2,50 @@
 # Creation : 2021-04-28 09:39
 
 """
-pytest autocompletion for ZSH. Extracts class/function/file names
-that represent tests from all python files recursively found under `.`
+pytest autocompletion for ZSH. Prints test files, classes and functions
+(as pytest node ids) found recursively under the current directory.
 """
 
-import re
+import ast
 import os
 
-
-class_pat = re.compile(r'^\s*class\s+(Test\w+).*')
-fn_pat = re.compile(r'^\s*def\s+(test_\w+).*')
-file_pat = re.compile(r'^.*?/?test_\w+\.py$')
+SKIP_DIRS = {'node_modules', '__pycache__'}
 
 
-def parse_file(filename, result):
-    if file_pat.match(filename):
-        # remove common part of the name
-        abs_pwd = os.path.abspath(".")
-        filename = os.path.abspath(filename)
-        common = os.path.commonpath([abs_pwd, filename])
-        filename = filename[len(abs_pwd)+1:]
-    else:
+def is_test_file(name):
+    return name.endswith('.py') and (name.startswith('test_') or name.endswith('_test.py'))
+
+
+def find_test_files(root='.'):
+    for dirpath, dirs, files in os.walk(root):
+        # skip hidden dirs, virtualenvs and junk
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in SKIP_DIRS
+                   and not os.path.exists(os.path.join(dirpath, d, 'pyvenv.cfg'))]
+        for f in files:
+            if is_test_file(f):
+                yield os.path.relpath(os.path.join(dirpath, f), root)
+
+
+def node_ids(nodes, prefix):
+    for n in nodes:
+        if isinstance(n, ast.ClassDef) and n.name.startswith('Test'):
+            yield f'{prefix}::{n.name}'
+            yield from node_ids(n.body, f'{prefix}::{n.name}')
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith('test'):
+            yield f'{prefix}::{n.name}'
+
+
+def parse_file(path):
+    yield path
+    try:
+        with open(path, 'rb') as f:
+            tree = ast.parse(f.read())
+    except (SyntaxError, ValueError, OSError):
         return
-
-    result.append(filename)
-    with open(filename) as f:
-        current_cls = None
-        for line in f.readlines():
-            cls_match = class_pat.match(line)
-            if cls_match:
-                cls_name = cls_match.group(1)
-                cls_name = "%s::%s" % (filename, cls_name)
-                current_cls = cls_name
-                result.append(cls_name)
-                continue
-
-            fn_match = fn_pat.match(line)
-            if fn_match:
-                test_name = fn_match.group(1)
-                if current_cls:
-                    test_name = "%s::%s" % (current_cls, test_name)
-                else:
-                    test_name = "%s::%s" % (filename, test_name)
-                result.append(test_name)
-                continue
-
-def parse_files(*files):
-    result = []
-    for filename in files:
-        parse_file(filename, result)
-    result.sort()
-    return result
+    yield from node_ids(tree.body, path)
 
 
 if __name__ == '__main__':
-    import pathlib
-
-    test_files = []
-    for pat in ('test_*.py', '*_test.py'):
-        for path in pathlib.Path(".").rglob('test_*.py'):
-            test_files.append(str(path))
-
-    for test in parse_files(*test_files):
-        print(test)
+    for path in sorted(find_test_files()):
+        for node_id in parse_file(path):
+            print(node_id)
